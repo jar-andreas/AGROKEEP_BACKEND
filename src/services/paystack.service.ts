@@ -32,14 +32,26 @@ export class PaystackService {
         throw new Error("Booking record not found");
       }
 
-      if (booking.paymentStatus !== "unpaid") {
+      // Which charge this is — and how much — is derived from the
+      // booking's own current state, never trusted from the request body,
+      // so a caller can't relabel a balance payment as a deposit (or vice
+      // versa) to pay the wrong amount.
+      let paymentType: "deposit" | "balance";
+      let amountToCharge: number;
+      if (booking.paymentStatus === "unpaid") {
+        paymentType = "deposit";
+        amountToCharge = booking.depositAmount;
+      } else if (booking.paymentStatus === "partial_deposit_paid") {
+        paymentType = "balance";
+        amountToCharge = booking.balanceAmount;
+      } else {
         throw new Error(
-          `Payment already initialized or processed for this booking (Status: ${booking.paymentStatus})`,
+          `This booking isn't awaiting payment right now (Status: ${booking.paymentStatus})`,
         );
       }
 
-      //convert deposit amount to Kobo (Paystack requirement)
-      const amountInKobo = Math.round(booking.depositAmount * 100);
+      //convert charge amount to Kobo (Paystack requirement)
+      const amountInKobo = Math.round(amountToCharge * 100);
 
       //generate unique reference paystack code
       const reference = `RF-${crypto.randomBytes(4).toString("hex").toUpperCase()}-${Date.now().toString().slice(-4)}`;
@@ -70,6 +82,7 @@ export class PaystackService {
           customBookingId: booking.bookingId,
           hubId: booking.hub.toString(),
           userId: booking.user ? booking.user.toString() : null,
+          paymentType,
         },
         callback_url: callbackUrl,
       });
@@ -112,6 +125,7 @@ export class PaystackService {
       //extract metadata attached during initialization
       const metadata = tx.metadata;
       const bookingId = metadata.bookingId;
+      const paymentType: "deposit" | "balance" = metadata.paymentType || "deposit";
 
       //Dynamic imports to prevent potential circular dependency issues
       const Booking = (await import("../models/booking.model.js")).default;
@@ -124,56 +138,74 @@ export class PaystackService {
         throw new Error("Associated booking not found");
       }
 
-      //Idempotency check: If booking is already confirmed, return early
-      if (
-        booking.bookingStatus === "confirmed" &&
-        (booking.paymentStatus === "partial_deposit_paid" ||
-          booking.paymentStatus === "fully_paid")
-      ) {
-        logger.info(
-          `Booking ${booking.bookingId} is already verified and confirmed`,
-        );
-        const existingPayment = await Payment.findOne({
-          reference: tx.reference,
-        });
-
-        // 🟢 POPULATE HUB FOR REFRESH / IDEMPOTENT CASES
+      // Idempotency check, scoped to this exact Paystack transaction rather
+      // than the booking's overall status — a retry/duplicate webhook for a
+      // reference already recorded as successful is a no-op, but this must
+      // NOT block a genuinely new reference (e.g. a later balance payment)
+      // on a booking that's already confirmed from its deposit.
+      const alreadyRecorded = await Payment.findOne({
+        reference: tx.reference,
+        status: "success",
+      });
+      if (alreadyRecorded) {
+        logger.info(`Transaction ${tx.reference} already verified and recorded`);
         await booking.populate("hub");
-        return { booking, payment: existingPayment, hub: booking.hub };
+        return { booking, payment: alreadyRecorded, hub: booking.hub };
       }
 
-      //atomic capacity deduction (Race condition protection)
-      const updatedHub = await Hub.findOneAndUpdate(
-        {
-          _id: booking.hub,
-          availableCapacity: { $gte: booking.quantity }, //ensure sufficient space remaining
-        },
-        {
-          $inc: { availableCapacity: -booking.quantity }, //atomically deduct booked capacity
-        },
-        {
-          new: true,
-        },
-      );
+      const amountPaidInNaira = tx.amount / 100; // convert kobo to naira
+      let updatedHub = null;
 
-      // Edge case: Capacity ran out while customer was filling card details
-      if (!updatedHub) {
-        logger.error(
-          `Overbooking detected! Space ran out for Booking: ${booking.bookingId}`,
-        );
-        booking.bookingStatus = "cancelled";
-        booking.paymentStatus = "refund_required";
-        await booking.save();
+      if (paymentType === "balance") {
+        if (booking.paymentStatus !== "partial_deposit_paid") {
+          throw new Error(
+            `This booking's payment status ("${booking.paymentStatus}") doesn't allow a balance payment right now.`,
+          );
+        }
+        // The hub's capacity was already reserved when the deposit was
+        // confirmed — a balance payment settles the remaining amount owed,
+        // it doesn't book any additional space.
+        booking.paymentStatus = "fully_paid";
+      } else {
+        if (booking.paymentStatus !== "unpaid") {
+          throw new Error(
+            `This booking's payment status ("${booking.paymentStatus}") doesn't allow a deposit payment right now.`,
+          );
+        }
 
-        throw new Error(
-          "Storage capacity filled up prior to payment confirmation. Your payment will be processed for a refund.",
+        //atomic capacity deduction (Race condition protection)
+        updatedHub = await Hub.findOneAndUpdate(
+          {
+            _id: booking.hub,
+            availableCapacity: { $gte: booking.quantity }, //ensure sufficient space remaining
+          },
+          {
+            $inc: { availableCapacity: -booking.quantity }, //atomically deduct booked capacity
+          },
+          {
+            new: true,
+          },
         );
+
+        // Edge case: Capacity ran out while customer was filling card details
+        if (!updatedHub) {
+          logger.error(
+            `Overbooking detected! Space ran out for Booking: ${booking.bookingId}`,
+          );
+          booking.bookingStatus = "cancelled";
+          booking.paymentStatus = "refund_required";
+          await booking.save();
+
+          throw new Error(
+            "Storage capacity filled up prior to payment confirmation. Your payment will be processed for a refund.",
+          );
+        }
+
+        booking.bookingStatus = "confirmed";
+        booking.paymentStatus = "partial_deposit_paid";
       }
 
       //create / upsert payment record
-      const amountPaidInNaira = tx.amount / 100; // convert kobo to naira
-      const paymentType = metadata.paymentType || "deposit";
-
       const paymentUpdate = {
         user: metadata.userId,
         booking: booking._id,
@@ -195,28 +227,31 @@ export class PaystackService {
         { upsert: true, new: true },
       );
 
-      //update booking status
-      booking.bookingStatus = "confirmed";
-      booking.paymentStatus =
-        paymentType === "balance" ? "fully_paid" : "partial_deposit_paid";
       booking.payment = paymentRecord._id;
       await booking.save();
 
       await booking.populate("hub");
 
       logger.info(
-        `Booking ${booking.bookingId} verified successfully. Quantity ${booking.quantity} reserved on Hub`,
+        paymentType === "balance"
+          ? `Booking ${booking.bookingId} balance settled — now fully paid`
+          : `Booking ${booking.bookingId} verified successfully. Quantity ${booking.quantity} reserved on Hub`,
       );
 
       // Customer-triggered, not an admin action — logged with no admin
       // attribution (shows as "System" in the Audit Log) rather than
-      // skipped, so the dashboard reflects real confirmations too.
-      logAdminActivity({
-        action: "Confirmed",
-        module: "Bookings",
-        details: `Booking confirmed for ${booking.fullName} with Booking ID - ${booking.bookingId}`,
-        ipAddress: data.ipAddress,
-      });
+      // skipped, so the dashboard reflects real confirmations too. Only
+      // logged for the deposit — a balance payment doesn't re-confirm the
+      // booking, it was already confirmed, so only its own Payment entry
+      // below is worth a second audit row.
+      if (paymentType !== "balance") {
+        logAdminActivity({
+          action: "Confirmed",
+          module: "Bookings",
+          details: `Booking confirmed for ${booking.fullName} with Booking ID - ${booking.bookingId}`,
+          ipAddress: data.ipAddress,
+        });
+      }
       logAdminActivity({
         action: "Confirmed",
         module: "Payment",

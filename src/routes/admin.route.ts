@@ -10,6 +10,7 @@ import {
   getRefundsQueueAdmin,
   getSingleBookingAdmin,
   sendBookingEmailAdmin,
+  settleBookingBalanceAdmin,
 } from "../controllers/admin.controller.js";
 import { getDashBoardOverview } from "../controllers/adminDashboard.controller.js";
 import {
@@ -119,6 +120,14 @@ router.patch(
   isAdmin,
   validateParams(getSingleBookingAdminParamSchema),
   cancelBookingAdmin,
+);
+
+router.patch(
+  "/booking/:id/settle-balance",
+  isAuthenticated,
+  isAdmin,
+  validateParams(getSingleBookingAdminParamSchema),
+  settleBookingBalanceAdmin,
 );
 
 router.post(

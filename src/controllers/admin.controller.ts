@@ -947,3 +947,67 @@ export const completeRefundAdmin = tryCatchWrapper(
     });
   },
 );
+
+// Covers the in-person counterpart to the online "pay balance" flow — a
+// farmer settles the remaining balance by cash/transfer at drop-off or
+// pick-up, and an admin records it here. No Paystack transaction backs
+// this, so a Payment record is created directly, same offline-payment
+// pattern as the deposit adminCreateBooking already records.
+export const settleBookingBalanceAdmin = tryCatchWrapper(
+  async (req: Request<SingleBookingParamsInput>, res: Response) => {
+    const { id } = req.params;
+    const adminUserId = req.session.userId as string;
+
+    // Atomic, status-guarded update — same reasoning as cancelBookingAdmin
+    // and completeRefundAdmin: only a booking that's actually still owing
+    // a balance can be settled, and only one concurrent request can win.
+    const booking = await Booking.findOneAndUpdate(
+      { _id: id, paymentStatus: "partial_deposit_paid" },
+      { $set: { paymentStatus: "fully_paid" } },
+      { new: true },
+    );
+
+    if (!booking) {
+      const existing = await Booking.findById(id)
+        .select("paymentStatus")
+        .lean();
+      if (!existing) {
+        return sendTsRestError(res, 404, "Booking not found");
+      }
+      return sendTsRestError(
+        res,
+        400,
+        `This booking's balance can't be settled right now (its payment status is "${existing.paymentStatus}").`,
+      );
+    }
+
+    const payment = await Payment.create({
+      user: booking.user || undefined,
+      booking: booking._id,
+      hub: booking.hub,
+      reference: generateAdminPaymentReference(),
+      paymentMethod: "cash",
+      paymentType: "balance",
+      amount: booking.balanceAmount,
+      status: "success",
+      paidAt: new Date(),
+    });
+
+    logAdminActivity({
+      adminId: adminUserId,
+      action: "Processed",
+      module: "Payment",
+      details: `Balance settled in person: Payment of ₦${payment.amount.toLocaleString()} processed for Booking ID - ${booking.bookingId}`,
+      ipAddress: req.ip,
+    });
+
+    return sendTsRestSuccess(res, 200, {
+      success: true,
+      message: "Booking balance settled successfully",
+      data: {
+        booking,
+        payment,
+      },
+    });
+  },
+);
