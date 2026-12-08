@@ -271,6 +271,7 @@ export class PaystackService {
           customerEmail,
           amountPaidInNaira,
           tx.reference,
+          paymentType,
         );
       }
 
@@ -295,6 +296,7 @@ export class PaystackService {
     guestEmail: string | undefined,
     amount: number,
     ref: string,
+    paymentType: "deposit" | "balance" = "deposit",
   ): Promise<void> {
     try {
       let recipientEmail = guestEmail;
@@ -318,7 +320,13 @@ export class PaystackService {
         return;
       }
 
-      await sendPaymentSuccessEmail(recipientEmail, recipientName, amount, ref);
+      await sendPaymentSuccessEmail(
+        recipientEmail,
+        recipientName,
+        amount,
+        ref,
+        paymentType,
+      );
 
       logger.info(
         `Payment confirmation email sent via Brevo to ${recipientEmail}`,

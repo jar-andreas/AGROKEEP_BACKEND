@@ -915,7 +915,9 @@ export const sendPaymentSuccessEmail = async (
   toName: string,
   amount: number,
   reference: string,
+  paymentType: "deposit" | "balance" = "deposit",
 ): Promise<boolean> => {
+  const isBalance = paymentType === "balance";
   const htmlContent = `
     <!DOCTYPE html>
     <html>
@@ -939,7 +941,11 @@ export const sendPaymentSuccessEmail = async (
                   <td style="padding:40px;background-color:#ffffff;">
                     <h2 style="color:#1e293b;margin:0 0 16px;font-size:20px;font-weight:700;">Payment Received! 🎉</h2>
                     <p style="color:#475569;font-size:15px;line-height:1.6;margin:0 0 24px;">
-                      Hi <strong>${toName}</strong>, thank you for your deposit! We have successfully processed your payment and confirmed your storage space booking.
+                      ${
+                        isBalance
+                          ? `Hi <strong>${toName}</strong>, thank you for settling your balance! Your storage booking is now fully paid.`
+                          : `Hi <strong>${toName}</strong>, thank you for your deposit! We have successfully processed your payment and confirmed your storage space booking.`
+                      }
                     </p>
                     
                     <div style="background-color:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:20px;margin-bottom:24px;">

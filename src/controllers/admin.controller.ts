@@ -30,6 +30,7 @@ import {
   sendAdminBookingCreatedEmail,
   sendAdminCustomMessageEmail,
   sendBookingCancelledEmail,
+  sendPaymentSuccessEmail,
 } from "../lib/email.js";
 import { normalizeToCalendarDate } from "../lib/dateUtils.js";
 import logger from "../config/logger.js";
@@ -1000,6 +1001,18 @@ export const settleBookingBalanceAdmin = tryCatchWrapper(
       details: `Balance settled in person: Payment of ₦${payment.amount.toLocaleString()} processed for Booking ID - ${booking.bookingId}`,
       ipAddress: req.ip,
     });
+
+    if (booking.email) {
+      sendPaymentSuccessEmail(
+        booking.email,
+        booking.fullName,
+        payment.amount,
+        payment.reference,
+        "balance",
+      ).catch((err) =>
+        logger.error("Failed to send balance settlement email:", err.message),
+      );
+    }
 
     return sendTsRestSuccess(res, 200, {
       success: true,
