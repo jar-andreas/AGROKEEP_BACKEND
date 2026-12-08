@@ -1,10 +1,13 @@
 import { Request, Response } from "express";
+import crypto from "crypto";
 import tryCatchWrapper from "../lib/tryCatchWrapper.js";
 import { sendTsRestError, sendTsRestSuccess } from "../lib/responseHandler.js";
 import { PaystackService } from "../services/paystack.service.js";
 import Payment from "../models/payment.model.js";
 import PDFDocument from "pdfkit";
 import { logAdminActivity } from "../services/auditLog.service.js";
+import { env } from "../config/keys.js";
+import logger from "../config/logger.js";
 
 const payStackService = new PaystackService();
 
@@ -60,6 +63,60 @@ export const verifyPayment = tryCatchWrapper(
   },
 );
 
+// Server-to-server counterpart to GET /verify above — the browser-redirect
+// flow depends entirely on the customer's browser successfully making it
+// back to /verify-payment, which never happens if the tab closes or the
+// network drops right after paying. Paystack calls this directly instead,
+// independent of the customer's browser. Not isAuthenticated — Paystack has
+// no session — so the signature check below is the only thing standing
+// between this route and an attacker who could otherwise fake a payment.
+export const handlePaystackWebhook = tryCatchWrapper(
+  async (req: Request, res: Response) => {
+    const signature = req.headers["x-paystack-signature"];
+    const rawBody = req.rawBody;
+
+    if (!signature || !rawBody) {
+      return sendTsRestError(res, 400, "Missing signature or request body");
+    }
+
+    const expectedSignature = crypto
+      .createHmac("sha512", env.PAYSTACK_SECRET_KEY)
+      .update(rawBody)
+      .digest("hex");
+
+    if (expectedSignature !== signature) {
+      logger.warn("Paystack webhook: signature mismatch, request rejected");
+      return sendTsRestError(res, 401, "Invalid signature");
+    }
+
+    const { event, data } = req.body;
+
+    // Only a successful charge needs processing — everything else (failed
+    // charges, transfer events, etc.) is acknowledged but ignored, since
+    // this app doesn't model any other Paystack event type today.
+    if (event !== "charge.success") {
+      return sendTsRestSuccess(res, 200, {
+        success: true,
+        message: "Event received, no action needed",
+      });
+    }
+
+    // Reuses the exact same verification logic as the browser-redirect
+    // flow. VerifyPayment's idempotency check is scoped to the transaction
+    // reference, so this is always safe to run even if the customer's
+    // browser already triggered it too, or if Paystack retries this event.
+    await payStackService.VerifyPayment({
+      reference: data.reference,
+      ipAddress: data.ip_address,
+    });
+
+    return sendTsRestSuccess(res, 200, {
+      success: true,
+      message: "Payment verified via webhook",
+    });
+  },
+);
+
 export const generateReceiptPDF = tryCatchWrapper(
   async (req: Request, res: Response) => {
     const { reference } = req.params;
@@ -75,6 +132,26 @@ export const generateReceiptPDF = tryCatchWrapper(
 
     const booking = payment.booking as any;
     const hub = payment.hub as any;
+
+    // Ownership check — this route is isAuthenticated-only, not
+    // isAdmin-guarded, so without this any logged-in user who knows/guesses
+    // a reference could download a stranger's receipt. Admins can access
+    // any receipt; everyone else only their own (checked against both the
+    // payment and the booking, since a guest-checkout payment may carry no
+    // user at all on one or the other).
+    const isAdmin = req.session.role === "admin";
+    const isOwner =
+      !!req.session.userId &&
+      (String(payment.user ?? "") === req.session.userId ||
+        String(booking?.user ?? "") === req.session.userId);
+
+    if (!isAdmin && !isOwner) {
+      return sendTsRestError(
+        res,
+        403,
+        "You don't have permission to access this receipt",
+      );
+    }
 
     // This route is shared with customers downloading their own receipt
     // (isAuthenticated only, no isAdmin guard), so only log it here when an

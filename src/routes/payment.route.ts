@@ -5,6 +5,7 @@ import {
 import { Router } from "express";
 import {
   generateReceiptPDF,
+  handlePaystackWebhook,
   initializePayment,
   verifyPayment,
 } from "../controllers/payment.controller.js";
@@ -30,6 +31,10 @@ router.get(
   validateQueryParams(verifyPaymentSchema),
   verifyPayment,
 );
+
+// Public — Paystack calls this directly, with no session. Security is the
+// HMAC signature check inside the handler itself, not a route guard.
+router.post("/webhook", handlePaystackWebhook);
 
 router.get(
   "/receipt/:reference",

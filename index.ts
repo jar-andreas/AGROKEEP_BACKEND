@@ -88,7 +88,17 @@ app.use(cors(corsOptions));
 
 // // Session middleware (after CORS, before body parsers)
 app.use(createSessionMiddleware());
-app.use(express.json({ limit: "25mb" }));
+// Captures the exact raw bytes alongside the parsed body — needed to
+// verify the Paystack webhook's HMAC signature, which must be computed
+// against the original payload, not a re-serialized copy of req.body.
+app.use(
+  express.json({
+    limit: "25mb",
+    verify: (req: Request, _res, buf) => {
+      req.rawBody = buf;
+    },
+  }),
+);
 app.use(express.urlencoded({ extended: true, limit: "25mb" }));
 app.disable("x-powered-by");
 
