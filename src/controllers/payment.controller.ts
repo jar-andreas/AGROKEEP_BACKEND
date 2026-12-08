@@ -4,6 +4,7 @@ import { sendTsRestError, sendTsRestSuccess } from "../lib/responseHandler.js";
 import { PaystackService } from "../services/paystack.service.js";
 import Payment from "../models/payment.model.js";
 import PDFDocument from "pdfkit";
+import { logAdminActivity } from "../services/auditLog.service.js";
 
 const payStackService = new PaystackService();
 
@@ -49,6 +50,7 @@ export const verifyPayment = tryCatchWrapper(
 
     const result = await payStackService.VerifyPayment({
       reference: reference as string,
+      ipAddress: req.ip,
     });
 
     return sendTsRestSuccess(res, 200, {
@@ -73,6 +75,20 @@ export const generateReceiptPDF = tryCatchWrapper(
 
     const booking = payment.booking as any;
     const hub = payment.hub as any;
+
+    // This route is shared with customers downloading their own receipt
+    // (isAuthenticated only, no isAdmin guard), so only log it here when an
+    // admin is the one accessing it — ordinary customer self-downloads
+    // aren't an "admin action".
+    if (req.session.role === "admin" && req.session.userId) {
+      logAdminActivity({
+        adminId: req.session.userId,
+        action: "Accessed",
+        module: "Payment",
+        details: `Downloaded payment receipt for Booking ID - ${booking.bookingId}`,
+        ipAddress: req.ip,
+      });
+    }
 
     // 2. Initialize PDF Stream
     const doc = new PDFDocument({ size: "A4", margin: 50 });

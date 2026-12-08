@@ -11,6 +11,7 @@ import {
   VerifyPaymentData,
 } from "../interfaces/payment.interface.js";
 import { sendPaymentSuccessEmail } from "../lib/email.js";
+import { logAdminActivity } from "./auditLog.service.js";
 
 export class PaystackService {
   //initialize payment (30% deposit)
@@ -206,6 +207,22 @@ export class PaystackService {
       logger.info(
         `Booking ${booking.bookingId} verified successfully. Quantity ${booking.quantity} reserved on Hub`,
       );
+
+      // Customer-triggered, not an admin action — logged with no admin
+      // attribution (shows as "System" in the Audit Log) rather than
+      // skipped, so the dashboard reflects real confirmations too.
+      logAdminActivity({
+        action: "Confirmed",
+        module: "Bookings",
+        details: `Booking confirmed for ${booking.fullName} with Booking ID - ${booking.bookingId}`,
+        ipAddress: data.ipAddress,
+      });
+      logAdminActivity({
+        action: "Confirmed",
+        module: "Payment",
+        details: `Payment confirmed: ${paymentType === "balance" ? "Balance settlement" : "Initial deposit"} of ₦${amountPaidInNaira.toLocaleString()} for Booking ID - ${booking.bookingId}`,
+        ipAddress: data.ipAddress,
+      });
 
       // 1. Call helper safely with optional chaining and fallback
       if (paymentRecord) {

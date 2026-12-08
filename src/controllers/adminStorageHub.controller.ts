@@ -8,6 +8,8 @@ import Hub, {
 } from "../models/storageHub.model.js";
 import Booking from "../models/booking.model.js";
 import { uploadDocumentToCloudinary } from "../services/cloudinary.service.js";
+import { logAdminActivity } from "../services/auditLog.service.js";
+import { AUDIT_LOG_ACTIONS } from "../models/auditLog.model.js";
 import { sendAdminCustomMessageEmail } from "../lib/email.js";
 import {
   AdminHubsListQuery,
@@ -478,7 +480,11 @@ export const updateAdminStorageHub = tryCatchWrapper(
       return sendTsRestError(res, 404, "Storage Hub not found");
     }
 
-    const logEntries: { action: string; details: string }[] = [];
+    const logEntries: {
+      action: string;
+      auditAction: (typeof AUDIT_LOG_ACTIONS)[number];
+      details: string;
+    }[] = [];
 
     // 1. General field edits
     const changedFields = Object.keys(generalUpdates).filter((key) => {
@@ -490,6 +496,7 @@ export const updateAdminStorageHub = tryCatchWrapper(
       Object.assign(hub, generalUpdates);
       logEntries.push({
         action: "hub_details_updated",
+        auditAction: "Updated",
         details: `Updated: ${changedFields.join(", ")}`,
       });
     }
@@ -500,6 +507,7 @@ export const updateAdminStorageHub = tryCatchWrapper(
       hub.verificationStatus = verificationStatus;
       logEntries.push({
         action: "verification_status_changed",
+        auditAction: verificationStatus === "verified" ? "Approved" : "Updated",
         details:
           `Hub verification status changed from "${previousVerification}" to "${verificationStatus}"` +
           (reason ? `. Reason: ${reason}` : ""),
@@ -521,6 +529,7 @@ export const updateAdminStorageHub = tryCatchWrapper(
       }
       logEntries.push({
         action: `hub_${status}`,
+        auditAction: status === "suspended" ? "Suspended" : "Updated",
         details: detailParts.join(". "),
       });
     }
@@ -540,6 +549,14 @@ export const updateAdminStorageHub = tryCatchWrapper(
         details: entry.details,
         createdAt: new Date(),
       } as any);
+
+      logAdminActivity({
+        adminId: adminUserId,
+        action: entry.auditAction,
+        module: "Storage Hub",
+        details: `${hub.name}: ${entry.details}`,
+        ipAddress: req.ip,
+      });
     }
 
     await hub.save();
@@ -628,15 +645,25 @@ export const uploadHubDocument = tryCatchWrapper(
       hub.images.push(...fileUrls);
     }
 
+    const uploadDetails =
+      type === "facility_photos"
+        ? `Uploaded ${fileUrls.length} new photo${fileUrls.length === 1 ? "" : "s"} to the facility gallery`
+        : `Uploaded document: ${resolvedFileName}`;
+
     hub.activityLog.push({
       action: "document_uploaded",
       performedBy: new mongoose.Types.ObjectId(adminUserId),
-      details:
-        type === "facility_photos"
-          ? `Uploaded ${fileUrls.length} new photo${fileUrls.length === 1 ? "" : "s"} to the facility gallery`
-          : `Uploaded document: ${resolvedFileName}`,
+      details: uploadDetails,
       createdAt: new Date(),
     } as any);
+
+    logAdminActivity({
+      adminId: adminUserId,
+      action: "Created",
+      module: "Storage Hub",
+      details: `${hub.name}: ${uploadDetails}`,
+      ipAddress: req.ip,
+    });
 
     await hub.save();
 
@@ -716,6 +743,14 @@ export const verifyHubDocument = tryCatchWrapper(
       details: `Verified document: ${doc.fileName}`,
       createdAt: new Date(),
     } as any);
+
+    logAdminActivity({
+      adminId: adminUserId,
+      action: "Approved",
+      module: "Storage Hub",
+      details: `${hub.name}: Verified document: ${doc.fileName}`,
+      ipAddress: req.ip,
+    });
 
     await hub.save();
 

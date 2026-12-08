@@ -5,6 +5,7 @@ import {
   HUB_STATUSES,
   HUB_VERIFICATION_STATUSES,
 } from "../models/storageHub.model.js";
+import { AUDIT_LOG_ACTIONS, AUDIT_LOG_MODULES } from "../models/auditLog.model.js";
 
 export const validateSignupSchema = z
   .object({
@@ -643,6 +644,32 @@ export const adminDashboardQuerySchema = z.object({
   granularity: z.enum(["daily", "weekly", "monthly"]).optional(),
 });
 
+// Audit Log page: defaults to "all time" (unlike the dashboard's 30d
+// default), since this page's own Date & Time filter starts on "All time".
+export const auditLogQuerySchema = z.object({
+  search: z.string().trim().optional(),
+  range: z.enum(["all", "today", "7d", "30d", "custom"]).optional(),
+  startDate: z.string().trim().optional(),
+  endDate: z.string().trim().optional(),
+  admin: z
+    .string()
+    .trim()
+    .refine((val) => mongoose.Types.ObjectId.isValid(val), {
+      message: "Invalid admin ID format. Must be a valid 24-character hexadecimal string",
+    })
+    .optional(),
+  action: z.enum(AUDIT_LOG_ACTIONS).optional(),
+  module: z.enum(AUDIT_LOG_MODULES).optional(),
+  page: z
+    .string()
+    .optional()
+    .transform((val) => (val ? parseInt(val, 10) : 1)),
+  limit: z
+    .string()
+    .optional()
+    .transform((val) => (val ? parseInt(val, 10) : 10)),
+});
+
 export const farmerIdParamSchema = z.object({
   id: z
     .string({ error: "Farmer ID parameter is required" })
@@ -716,3 +743,4 @@ export type UploadHubDocumentInput = z.infer<typeof uploadHubDocumentSchema>;
 export type AdminFarmersListQuery = z.infer<typeof adminFarmersListQuerySchema>;
 export type FarmerIdParam = z.infer<typeof farmerIdParamSchema>;
 export type AdminDashboardQuery = z.infer<typeof adminDashboardQuerySchema>;
+export type AuditLogQuery = z.infer<typeof auditLogQuerySchema>;

@@ -22,6 +22,10 @@ export interface PaystackCreateResponse {
 // 2. Verification Payload
 export interface VerifyPaymentData {
   reference: string;
+  // The caller's IP — threaded through from the controller so the audit log
+  // can attribute this system-triggered confirmation to where it actually
+  // came from, not whichever admin happens to be logged in elsewhere.
+  ipAddress?: string;
 }
 
 // Paystack Transaction Metadata

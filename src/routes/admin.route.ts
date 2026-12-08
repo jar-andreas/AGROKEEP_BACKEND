@@ -13,9 +13,15 @@ import {
 } from "../controllers/admin.controller.js";
 import { getDashBoardOverview } from "../controllers/adminDashboard.controller.js";
 import {
+  exportAuditLog,
+  getAuditLogFilterOptions,
+  getAuditLogList,
+} from "../controllers/auditLog.controller.js";
+import {
   adminAllBookingsQuerySchema,
   adminDashboardQuerySchema,
   adminHubsQuerySchema,
+  auditLogQuerySchema,
   AdminCreateBookingSchema,
   getSingleBookingAdminParamSchema,
   sendBookingEmailSchema,
@@ -58,6 +64,29 @@ router.get(
   isAdmin,
   validateQueryParams(adminDashboardQuerySchema),
   getDashBoardOverview,
+);
+
+router.get(
+  "/audit-log/filter-options",
+  isAuthenticated,
+  isAdmin,
+  getAuditLogFilterOptions,
+);
+
+router.get(
+  "/audit-log/export",
+  isAuthenticated,
+  isAdmin,
+  validateQueryParams(auditLogQuerySchema),
+  exportAuditLog,
+);
+
+router.get(
+  "/audit-log",
+  isAuthenticated,
+  isAdmin,
+  validateQueryParams(auditLogQuerySchema),
+  getAuditLogList,
 );
 
 router.get(

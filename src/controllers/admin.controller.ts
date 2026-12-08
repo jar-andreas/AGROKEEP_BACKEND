@@ -25,6 +25,7 @@ import {
   normalizeUnitType,
   validateHubForBooking,
 } from "../services/bookingPricing.service.js";
+import { logAdminActivity } from "../services/auditLog.service.js";
 import {
   sendAdminBookingCreatedEmail,
   sendAdminCustomMessageEmail,
@@ -476,6 +477,22 @@ export const adminCreateBooking = tryCatchWrapper(
       await session.endSession();
     }
 
+    logAdminActivity({
+      adminId: adminUserId,
+      action: "Created",
+      module: "Bookings",
+      details: `New booking created for ${booking.fullName} with Booking ID - ${booking.bookingId}`,
+      ipAddress: req.ip,
+    });
+
+    logAdminActivity({
+      adminId: adminUserId,
+      action: "Processed",
+      module: "Payment",
+      details: `Processed payment: Payment of ₦${payment.amount.toLocaleString()} processed for Booking ID - ${booking.bookingId}`,
+      ipAddress: req.ip,
+    });
+
     const recipientEmail = booking.email;
     if (recipientEmail) {
       sendAdminBookingCreatedEmail(
@@ -529,6 +546,7 @@ const PAID_STATUSES = ["partial_deposit_paid", "fully_paid"];
 export const cancelBookingAdmin = tryCatchWrapper(
   async (req: Request<SingleBookingParamsInput>, res: Response) => {
     const { id } = req.params;
+    const adminUserId = req.session.userId as string;
 
     const session = await mongoose.startSession();
     // Holds the booking as it was *before* cancellation — the atomic query
@@ -621,6 +639,14 @@ export const cancelBookingAdmin = tryCatchWrapper(
         `Skipping booking cancellation email: No email on file for booking ${previousBooking.bookingId}`,
       );
     }
+
+    logAdminActivity({
+      adminId: adminUserId,
+      action: "Cancelled",
+      module: "Bookings",
+      details: `Booking ID - ${previousBooking.bookingId} has been cancelled`,
+      ipAddress: req.ip,
+    });
 
     return sendTsRestSuccess(res, 200, {
       success: true,
@@ -874,6 +900,7 @@ export const getRefundsQueueAdmin = tryCatchWrapper(
 export const completeRefundAdmin = tryCatchWrapper(
   async (req: Request<SingleBookingParamsInput>, res: Response) => {
     const { id } = req.params;
+    const adminUserId = req.session.userId as string;
 
     // Atomic, status-guarded update — same reasoning as cancelBookingAdmin:
     // only a booking that's actually still queued for refund can be marked
@@ -902,6 +929,14 @@ export const completeRefundAdmin = tryCatchWrapper(
       { booking: booking._id },
       { $set: { status: "refunded" } },
     );
+
+    logAdminActivity({
+      adminId: adminUserId,
+      action: "Processed",
+      module: "Payment",
+      details: `Refund marked as completed for Booking ID - ${booking.bookingId}`,
+      ipAddress: req.ip,
+    });
 
     return sendTsRestSuccess(res, 200, {
       success: true,

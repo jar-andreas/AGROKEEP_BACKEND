@@ -4,6 +4,7 @@ import { sendTsRestSuccess } from "../lib/responseHandler.js";
 import Hub from "../models/storageHub.model.js";
 import Booking from "../models/booking.model.js";
 import Payment from "../models/payment.model.js";
+import AuditLog from "../models/auditLog.model.js";
 
 // current-period-vs-previous-period growth, used by every stat card
 const percentChange = (current: number, previous: number): number => {
@@ -283,6 +284,49 @@ export const getDashBoardOverview = tryCatchWrapper(
       status: booking.bookingStatus,
     }));
 
+    // Audit Log widget — same "latest 5 within the selected range" shape as
+    // Recent Bookings above. Unlike Storage Utilization, audit entries have
+    // real timestamps, so there's no technical reason not to scope this one
+    // to the range filter too.
+    interface AuditLogAdmin {
+      fullName: string;
+      avatarUrl?: string;
+      role: string;
+    }
+
+    interface AuditLogLean {
+      // Null for system-triggered events (e.g. a Paystack payment
+      // confirmation) that have no admin session to attribute to.
+      admin: AuditLogAdmin | null;
+      action: string;
+      module: string;
+      details: string;
+      ipAddress?: string;
+      createdAt: Date;
+    }
+
+    const latestAuditLogEntries = (await AuditLog.find({
+      createdAt: { $gte: start, $lte: end },
+    })
+      .select("admin action module details ipAddress createdAt")
+      .populate("admin", "fullName avatarUrl role")
+      .sort({ createdAt: -1 })
+      .limit(5)
+      .lean()) as unknown as AuditLogLean[];
+
+    const latestAuditLog = latestAuditLogEntries.map((entry) => ({
+      dateTime: entry.createdAt,
+      user: {
+        fullName: entry.admin?.fullName ?? "System",
+        avatarUrl: entry.admin?.avatarUrl ?? null,
+        role: entry.admin?.role ?? null,
+      },
+      action: entry.action,
+      module: entry.module,
+      details: entry.details,
+      ipAddress: entry.ipAddress ?? null,
+    }));
+
     return sendTsRestSuccess(res, 200, {
       success: true,
       message: "Dashboard overview retrieved successfully",
@@ -291,6 +335,7 @@ export const getDashBoardOverview = tryCatchWrapper(
         bookingActivityBuckets,
         storageUtilization,
         recentBookings: formattedRecentBookings,
+        latestAuditLog,
       },
     });
   },
