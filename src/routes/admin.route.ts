@@ -7,6 +7,7 @@ import {
   getAdminHubs,
   getAllBookingsAdmin,
   getBookingFilterOptions,
+  getOutstandingBalancesAdmin,
   getRefundsQueueAdmin,
   getSingleBookingAdmin,
   sendBookingEmailAdmin,
@@ -141,6 +142,13 @@ router.post(
 );
 
 router.get("/refunds", isAuthenticated, isAdmin, getRefundsQueueAdmin);
+
+router.get(
+  "/outstanding-balances",
+  isAuthenticated,
+  isAdmin,
+  getOutstandingBalancesAdmin,
+);
 
 router.patch(
   "/refunds/:id/complete",

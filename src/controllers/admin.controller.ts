@@ -710,6 +710,7 @@ export const getSingleBookingAdmin = tryCatchWrapper(
           id: booking._id,
           bookingCustomId: booking.bookingId, // AGK-004582
           bookingStatus: booking.bookingStatus,
+          paymentStatus: booking.paymentStatus,
 
           // Unset for bookings the customer made themselves via the public
           // flow — only present for bookings an admin created on their behalf.
@@ -944,6 +945,74 @@ export const completeRefundAdmin = tryCatchWrapper(
       message: "Refund marked as completed",
       data: {
         booking,
+      },
+    });
+  },
+);
+
+// Completion is deliberately NOT gated on the balance being paid — a
+// booking still completes and releases hub capacity purely on pickUpDate,
+// same as before. This queue is how an unpaid balance stays visible after
+// that happens, instead of the debt silently disappearing once the
+// booking is no longer "in_storage". "unpaid" deposits never reach
+// "completed" at all (the lifecycle sweep only advances a booking that was
+// already "confirmed"/"in_storage", which requires a deposit to get into),
+// so "partial_deposit_paid" is the only payment status an otherwise-done
+// booking can still owe money under.
+export const getOutstandingBalancesAdmin = tryCatchWrapper(
+  async (req: Request, res: Response) => {
+    const page = Number(req.query.page) || 1;
+    const limit = Number(req.query.limit) || 10;
+    const skip = (page - 1) * limit;
+
+    const filter = {
+      bookingStatus: "completed",
+      paymentStatus: "partial_deposit_paid",
+    };
+
+    const [bookings, total] = await Promise.all([
+      Booking.find(filter)
+        .populate({ path: "hub", select: "name slug state lga address" })
+        .populate({ path: "user", select: "fullName email phoneNumber" })
+        // Oldest overdue balance first — the longer it's gone unpaid, the
+        // more worth an admin's attention.
+        .sort({ pickUpDate: 1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      Booking.countDocuments(filter),
+    ]);
+
+    // Attach each booking's existing (deposit) payment record, same
+    // "no second lookup per row" reasoning as the refund queue above.
+    const payments = await Payment.find({
+      booking: { $in: bookings.map((b) => b._id) },
+    }).lean();
+    const paymentByBooking = new Map(
+      payments.map((p) => [String(p.booking), p]),
+    );
+
+    const outstandingBalances = bookings.map((booking) => ({
+      booking,
+      payment: paymentByBooking.get(String(booking._id)) ?? null,
+    }));
+
+    return sendTsRestSuccess(res, 200, {
+      success: true,
+      message:
+        outstandingBalances.length > 0
+          ? "Outstanding balances retrieved successfully"
+          : "No outstanding balances",
+      data: {
+        outstandingBalances,
+        pagination: {
+          total,
+          currentPage: page,
+          totalPages: Math.ceil(total / limit),
+          hasNextPage: page * limit < total,
+          hasPrevPage: page > 1,
+          limit,
+        },
       },
     });
   },
